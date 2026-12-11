@@ -119,14 +119,14 @@ let tab=null;
 try{
  tab=window.open("about:blank","_blank");
  if(!tab||tab.closed){
-  document.body.textContent="Popup blocked. Allow pop-ups and reload this page.";
+  document.body.textContent="you already know what to do.";
  }else{
   tab.document.open();
   tab.document.write(app);
   tab.document.close();
   tab.document.title="\u200B";
   window.close();
-  document.body.textContent="Recorder opened in the new tab.";
+  document.body.textContent="there...";
  }
 }catch(e){
  document.body.textContent="you already know what to do.";
