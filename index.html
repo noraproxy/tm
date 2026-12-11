@@ -3,134 +3,468 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>&#8203;</title>
 </head>
 <body>
 <script>
-const app = `<!DOCTYPE html>
+(function () {
+  const app = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>&#8203;</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#fff;color:#111;font-family:Arial,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center}
-.app{width:min(320px,90vw);text-align:center}
-#timer{font-size:38px;font-variant-numeric:tabular-nums;margin-bottom:30px}
-.visualizer{height:100px;display:flex;align-items:center;justify-content:center;gap:4px;margin-bottom:30px}
-.bar{width:5px;height:3px;background:#111;border-radius:5px;transition:height 45ms linear}
-.buttons{display:flex;justify-content:center;gap:8px}
-button{border:1px solid #111;background:white;color:#111;border-radius:6px;padding:12px 17px;font-size:14px;cursor:pointer}
-#record{background:#111;color:white}
-button:disabled{opacity:.35;cursor:default}
-#status{font-size:12px;color:#666;margin-top:16px;min-height:18px}
+html,body{margin:0;width:100%;height:100%;overflow:hidden}
+body{
+  background:#fff;color:#111;
+  font-family:Arial,Helvetica,sans-serif;
+  display:flex;align-items:center;justify-content:center;
+}
+main{width:min(560px,92vw);text-align:center}
+#timer{font-size:46px;font-weight:600;font-variant-numeric:tabular-nums;margin-bottom:25px}
+#visualizer{
+  height:100px;width:100%;display:flex;align-items:center;
+  justify-content:center;gap:3px;margin:0 auto 28px;
+  overflow:hidden;
+}
+.bar{
+  width:5px;min-width:2px;height:3px;
+  border-radius:5px;background:#222;
+  transition:height .06s linear;
+}
+.buttons{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+button{
+  font-size:15px;padding:12px 23px;border:1px solid #ddd;
+  background:white;color:#111;border-radius:8px;cursor:pointer;
+}
+button:hover{background:#f3f3f3}
+button:disabled{opacity:.4;cursor:default}
+#status{font-size:13px;color:#666;margin-top:20px;min-height:18px}
+#commands{font-size:12px;color:#888;margin-top:10px;line-height:1.7}
 </style>
 </head>
 <body>
-<main class="app">
-<div id="timer">00:00</div>
-<div class="visualizer" id="visualizer"></div>
-<div class="buttons">
-<button id="record">Record</button>
-<button id="pause" disabled>Pause</button>
-<button id="stop" disabled>Stop</button>
-</div>
-<div id="status"></div>
+<main>
+  <div id="timer">00:00</div>
+  <div id="visualizer" aria-label="Live microphone audio visualizer"></div>
+  <div class="buttons">
+    <button id="record">Record</button>
+    <button id="pause" disabled>Pause</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+  <div id="status">Allow microphone access to begin.</div>
+  <div id="commands">Voice commands: “Go” · “Cut” · “Green apple”</div>
 </main>
-<script>
-document.title="\\u200B";
-const $=id=>document.getElementById(id);
-const timer=$("timer"),visual=$("visualizer"),recordBtn=$("record"),pauseBtn=$("pause"),stopBtn=$("stop"),status=$("status");
-const bars=[];
-for(let i=0;i<35;i++){const b=document.createElement("div");b.className="bar";visual.appendChild(b);bars.push(b)}
-let stream=null,recorder=null,chunks=[],ctx=null,analyser=null,source=null,raf=0,interval=0,elapsed=0,started=0,paused=false,finishing=false;
 
-function showTime(ms){let s=Math.floor(ms/1000);timer.textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")}
-function updateTime(){showTime(elapsed+(paused?0:Date.now()-started))}
-function draw(){
- if(!analyser||paused||!recorder||recorder.state!=="recording")return;
- const data=new Uint8Array(analyser.frequencyBinCount);
- analyser.getByteFrequencyData(data);
- bars.forEach((b,i)=>{const n=data[Math.min(data.length-1,Math.floor(Math.pow(i/bars.length,1.6)*data.length))]||0;b.style.height=(3+n/255*85)+"px"});
- raf=requestAnimationFrame(draw);
+<script>
+document.title = "\\u200B";
+
+const timerEl = document.getElementById("timer");
+const visualizer = document.getElementById("visualizer");
+const recordBtn = document.getElementById("record");
+const pauseBtn = document.getElementById("pause");
+const stopBtn = document.getElementById("stop");
+const statusEl = document.getElementById("status");
+
+let stream = null;
+let recorder = null;
+let audioContext = null;
+let analyser = null;
+let animationFrame = null;
+let chunks = [];
+let startedAt = 0;
+let elapsedBeforePause = 0;
+let timerInterval = null;
+let discardRecording = false;
+let closingRequested = false;
+let recognition = null;
+let recognitionAvailable = false;
+
+for (let i = 0; i < 64; i++) {
+  const bar = document.createElement("div");
+  bar.className = "bar";
+  visualizer.appendChild(bar);
 }
-function flat(){cancelAnimationFrame(raf);raf=0;bars.forEach(b=>b.style.height="3px")}
-async function cleanup(){
- clearInterval(interval);interval=0;flat();
- if(stream)stream.getTracks().forEach(t=>t.stop());
- stream=null;
- if(ctx){const c=ctx;ctx=null;try{await c.close()}catch(e){}}
- analyser=null;source=null;
- recordBtn.disabled=false;pauseBtn.disabled=true;stopBtn.disabled=true;pauseBtn.textContent="Pause";paused=false;
+
+const bars = Array.from(document.querySelectorAll(".bar"));
+
+function setStatus(text) {
+  statusEl.textContent = text;
 }
-recordBtn.onclick=async()=>{
- if(recorder&&recorder.state!=="inactive")return;
- recordBtn.disabled=true;status.textContent="Requesting microphone…";
- try{
-  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error("Microphone recording is not supported here.");
-  stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  chunks=[];elapsed=0;paused=false;showTime(0);
-  ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
-  analyser=ctx.createAnalyser();analyser.fftSize=256;analyser.smoothingTimeConstant=.7;
-  source=ctx.createMediaStreamSource(stream);source.connect(analyser);
-  const type=["audio/webm;codecs=opus","audio/webm","audio/mp4"].find(t=>MediaRecorder.isTypeSupported(t));
-  recorder=type?new MediaRecorder(stream,{mimeType:type}):new MediaRecorder(stream);
-  const r=recorder;
-  r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
-  r.onerror=async()=>{status.textContent="Recording failed.";recorder=null;await cleanup()};
-  r.onstop=async()=>{
-   clearInterval(interval);interval=0;flat();
-   const blob=new Blob(chunks,{type:r.mimeType||"audio/webm"});
-   recorder=null;await cleanup();
-   if(!blob.size){status.textContent="No audio captured.";return}
-   const url=URL.createObjectURL(blob),a=document.createElement("a");
-   a.href=url;a.download="song."+(blob.type.includes("mp4")?"m4a":"webm");
-   document.body.appendChild(a);a.click();a.remove();
-   status.textContent="Recording downloaded.";
-   setTimeout(()=>URL.revokeObjectURL(url),60000);
+
+function formatTime(ms) {
+  const total = Math.floor(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return String(minutes).padStart(2, "0") + ":" +
+         String(seconds).padStart(2, "0");
+}
+
+function updateTimer() {
+  let elapsed = elapsedBeforePause;
+  if (recorder && recorder.state === "recording") {
+    elapsed += performance.now() - startedAt;
+  }
+  timerEl.textContent = formatTime(elapsed);
+}
+
+function startTimer() {
+  clearInterval(timerInterval);
+  timerInterval = setInterval(updateTimer, 100);
+}
+
+function stopTimer() {
+  clearInterval(timerInterval);
+  timerInterval = null;
+  updateTimer();
+}
+
+function drawVisualizer() {
+  if (!analyser) {
+    bars.forEach(bar => bar.style.height = "3px");
+    return;
+  }
+
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+
+  bars.forEach((bar, i) => {
+    const index = Math.floor(i * data.length / bars.length);
+    const value = data[index] || 0;
+    bar.style.height = (3 + value * 0.42) + "px";
+  });
+
+  animationFrame = requestAnimationFrame(drawVisualizer);
+}
+
+function stopVisualizer() {
+  if (animationFrame) cancelAnimationFrame(animationFrame);
+  animationFrame = null;
+  bars.forEach(bar => bar.style.height = "3px");
+}
+
+async function setupMicrophone() {
+  if (stream && stream.active) return true;
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+
+    const AudioContextClass =
+      window.AudioContext || window.webkitAudioContext;
+
+    if (AudioContextClass) {
+      audioContext = new AudioContextClass();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.7;
+
+      const source = audioContext.createMediaStreamSource(stream);
+      source.connect(analyser);
+      drawVisualizer();
+    }
+
+    return true;
+  } catch (error) {
+    setStatus("Microphone access was denied or is unavailable.");
+    return false;
+  }
+}
+
+function getRecordingType() {
+  if (!window.MediaRecorder) return "";
+
+  const types = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4"
+  ];
+
+  for (const type of types) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+
+  return "";
+}
+
+function downloadRecording(blob) {
+  if (!blob || !blob.size) {
+    setStatus("No audio was recorded.");
+    return;
+  }
+
+  const extension = blob.type.includes("mp4") ? "m4a" : "webm";
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = "song." + extension;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+async function startRecording() {
+  if (closingRequested) return;
+
+  if (recorder && recorder.state === "recording") {
+    setStatus("Already recording.");
+    return;
+  }
+
+  if (recorder && recorder.state === "paused") {
+    recorder.resume();
+    startedAt = performance.now();
+    pauseBtn.textContent = "Pause";
+    startTimer();
+    setStatus("Recording...");
+    return;
+  }
+
+  const ok = await setupMicrophone();
+  if (!ok || closingRequested) return;
+
+  if (!window.MediaRecorder) {
+    setStatus("This browser does not support audio recording.");
+    return;
+  }
+
+  chunks = [];
+  discardRecording = false;
+  elapsedBeforePause = 0;
+
+  try {
+    const type = getRecordingType();
+    recorder = type
+      ? new MediaRecorder(stream, {mimeType:type})
+      : new MediaRecorder(stream);
+
+    recorder.ondataavailable = event => {
+      if (event.data && event.data.size > 0) chunks.push(event.data);
+    };
+
+    recorder.onstop = () => {
+      stopTimer();
+      stopVisualizer();
+
+      const shouldDiscard = discardRecording;
+      const blob = new Blob(chunks, {
+        type: recorder.mimeType || "audio/webm"
+      });
+
+      chunks = [];
+      recordBtn.disabled = false;
+      pauseBtn.disabled = true;
+      stopBtn.disabled = true;
+      pauseBtn.textContent = "Pause";
+
+      if (!shouldDiscard && !closingRequested) {
+        downloadRecording(blob);
+        setStatus("Recording downloaded.");
+      }
+
+      if (closingRequested) {
+        closeRecorderTab();
+      }
+    };
+
+    recorder.start();
+    startedAt = performance.now();
+    startTimer();
+
+    recordBtn.disabled = true;
+    pauseBtn.disabled = false;
+    stopBtn.disabled = false;
+    pauseBtn.textContent = "Pause";
+    setStatus("Recording...");
+  } catch (error) {
+    setStatus("Could not start recording. Try again.");
+  }
+}
+
+function pauseOrResume() {
+  if (!recorder) return;
+
+  if (recorder.state === "recording") {
+    elapsedBeforePause += performance.now() - startedAt;
+    recorder.pause();
+    stopTimer();
+    pauseBtn.textContent = "Resume";
+    setStatus("Recording paused.");
+  } else if (recorder.state === "paused") {
+    recorder.resume();
+    startedAt = performance.now();
+    startTimer();
+    pauseBtn.textContent = "Pause";
+    setStatus("Recording...");
+  }
+}
+
+function stopAndDownload() {
+  if (recorder && recorder.state !== "inactive") {
+    discardRecording = false;
+    recorder.stop();
+  } else {
+    stopTimer();
+    stopVisualizer();
+    setStatus("No active recording.");
+  }
+}
+
+function closeRecorderTab() {
+  closingRequested = true;
+  stopTimer();
+  stopVisualizer();
+
+  if (recognition) {
+    try {
+      recognition.onend = null;
+      recognition.stop();
+    } catch (e) {}
+  }
+
+  if (stream) stream.getTracks().forEach(track => track.stop());
+
+  if (audioContext && audioContext.state !== "closed") {
+    audioContext.close().catch(() => {});
+  }
+
+  window.close();
+}
+
+function handleVoiceCommand(transcript) {
+  const words = transcript.toLowerCase()
+    .replace(/[^a-z\\s]/g, " ")
+    .replace(/\\s+/g, " ")
+    .trim();
+
+  if (!words) return;
+
+  if (words.includes("green apple")) {
+    discardRecording = true;
+    closingRequested = true;
+    setStatus("Green apple: discarding recording and closing...");
+
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    } else {
+      closeRecorderTab();
+    }
+    return;
+  }
+
+  if (words.includes("cut")) {
+    if (recorder && recorder.state !== "inactive") {
+      discardRecording = false;
+      setStatus("Cut: stopping and downloading...");
+      recorder.stop();
+    } else {
+      setStatus("Cut: no active recording.");
+    }
+    return;
+  }
+
+  if (words.includes("go")) {
+    if (recorder && recorder.state === "paused") {
+      pauseOrResume();
+    } else if (!recorder || recorder.state === "inactive") {
+      startRecording();
+    }
+  }
+}
+
+function startSpeechRecognition() {
+  const SpeechRecognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    setStatus("Recording works, but voice commands aren't supported by this browser.");
+    return;
+  }
+
+  recognitionAvailable = true;
+  recognition = new SpeechRecognition();
+  recognition.continuous = true;
+  recognition.interimResults = false;
+  recognition.lang = "en-US";
+
+  recognition.onresult = event => {
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      if (event.results[i].isFinal) {
+        handleVoiceCommand(event.results[i][0].transcript);
+      }
+    }
   };
-  r.start(250);started=Date.now();interval=setInterval(updateTime,100);
-  pauseBtn.disabled=false;stopBtn.disabled=false;status.textContent="Recording";draw();
- }catch(e){await cleanup();status.textContent=e.message||"Microphone permission failed."}
-};
-pauseBtn.onclick=()=>{
- if(!recorder)return;
- if(recorder.state==="recording"){
-  elapsed+=Date.now()-started;recorder.pause();paused=true;
-  clearInterval(interval);interval=0;flat();pauseBtn.textContent="Resume";updateTime();status.textContent="Paused";
- }else if(recorder.state==="paused"){
-  recorder.resume();paused=false;started=Date.now();interval=setInterval(updateTime,100);
-  pauseBtn.textContent="Pause";status.textContent="Recording";draw();
- }
-};
-stopBtn.onclick=()=>{
- if(!recorder||recorder.state==="inactive")return;
- if(!paused)elapsed+=Date.now()-started;
- clearInterval(interval);interval=0;showTime(elapsed);
- pauseBtn.disabled=true;stopBtn.disabled=true;status.textContent="Finishing recording…";recorder.stop();
-};
+
+  recognition.onerror = event => {
+    if (event.error === "not-allowed") {
+      setStatus("Allow microphone access for voice commands.");
+    }
+  };
+
+  recognition.onend = () => {
+    if (!closingRequested) {
+      setTimeout(() => {
+        try { recognition.start(); } catch (e) {}
+      }, 500);
+    }
+  };
+
+  try {
+    recognition.start();
+  } catch (error) {}
+}
+
+recordBtn.addEventListener("click", startRecording);
+pauseBtn.addEventListener("click", pauseOrResume);
+stopBtn.addEventListener("click", stopAndDownload);
+
+startSpeechRecognition();
+
+if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  setStatus("Microphone access requires a supported browser and secure context.");
+} else {
+  setStatus("Ready. Say “Go” to record, “Cut” to download, or “Green apple” to discard and close.");
+}
 <\/script>
 </body>
 </html>`;
 
-let tab=null;
-try{
- tab=window.open("about:blank","_blank");
- if(!tab||tab.closed){
-  document.body.textContent="you already know what to do.";
- }else{
-  tab.document.open();
-  tab.document.write(app);
-  tab.document.close();
-  tab.document.title="\u200B";
-  window.close();
-  document.body.textContent="there...";
- }
-}catch(e){
- document.body.textContent="you already know what to do.";
-}
+  let tab;
+
+  try {
+    tab = window.open("about:blank", "_blank");
+
+    if (!tab || tab.closed) {
+      document.body.textContent =
+        "Your browser blocked the automatic about:blank tab. Allow pop-ups for this site and reload.";
+      return;
+    }
+
+    // Request closure immediately after the new about:blank tab opens.
+    // The browser may refuse if this original tab was not opened by a script.
+    window.close();
+
+    tab.document.open();
+    tab.document.write(app);
+    tab.document.close();
+    tab.document.title = "\\u200B";
+
+    setTimeout(() => {
+      if (!window.closed) {
+        document.body.textContent =
+          "Recorder opened. Your browser did not allow the original tab to close; this is a browser security restriction.";
+      }
+    }, 300);
+  } catch (error) {
+    document.body.textContent =
+      "The browser blocked opening or closing a tab. Check its pop-up settings.";
+  }
+})();
 </script>
 </body>
 </html>
